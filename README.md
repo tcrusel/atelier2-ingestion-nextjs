@@ -1,6 +1,6 @@
 # Atelier 2 – Ingestion des données GitHub de Next.js
 
-Cet atelier prolonge la modélisation dimensionnelle réalisée à l’atelier 1 pour suivre les bugs de [Next.js](https://github.com/vercel/next.js). Le script Python collecte les données publiques du dépôt `vercel/next.js` et produit sept fichiers Parquet dans `data/raw/`.
+Cet atelier prolonge la modélisation dimensionnelle réalisée à l’atelier 1 pour suivre les bugs de [Next.js](https://github.com/vercel/next.js). Le script Python collecte les données publiques du dépôt `vercel/next.js` et produit sept fichiers Parquet dans `data/raw/`. Un second script charge ces fichiers dans le schéma `raw` de DuckDB, sans transformation métier.
 
 ## Outil de collecte et sources
 
@@ -21,9 +21,9 @@ Le tableau présente les chemins relatifs à `https://api.github.com` et les vol
 | `repository` | `/repos/vercel/next.js` | Métadonnées du dépôt | 1 | 1 |
 | **Total** | | | | **5 010** |
 
-## Reproduire la collecte
+## Reconstruire la base DuckDB
 
-La collecte a été réalisée avec Python 3.13.7 sous Windows. Les commandes suivantes s’exécutent dans Git Bash, à la racine du dépôt.
+Les sept fichiers Parquet sont versionnés dans le dépôt. Ils suffisent pour reproduire les résultats du 18 décembre 2026, sans jeton GitHub ni nouvelle collecte. J’ai testé les commandes suivantes avec Python 3.13.7 et DuckDB 1.5.6 sous Windows, depuis Git Bash à la racine du dépôt.
 
 ### Préparer l’environnement
 
@@ -32,6 +32,44 @@ python -m venv .venv
 source .venv/Scripts/activate
 python -m pip install -r requirements.txt
 ```
+
+### Charger les fichiers Parquet
+
+La première commande compte les lignes de chaque fichier en mémoire. La seconde crée la base locale `data/nextjs.duckdb` et charge les données.
+
+```bash
+python scripts/load_duckdb.py --check
+python scripts/load_duckdb.py
+```
+
+Le script crée le schéma `raw` et une table physique par fichier. Par exemple, `data/raw/issues.parquet` alimente `raw.issues`. Chaque table reprend toutes les colonnes du fichier, y compris `raw_json`.
+
+Les sept tables sont remplacées dans une seule transaction. Si un chargement échoue, le script annule les modifications de la transaction. La base et son journal d’écriture sont exclus de Git.
+
+### Vérifier le chargement
+
+J’ai comparé les noms, l’ordre et les types des colonnes, puis les lignes dans les deux sens avec `EXCEPT ALL`. Cette comparaison tient compte des doublons et de toutes les colonnes. Voici la requête utilisée pour repérer les lignes du fichier absentes de la table `raw.issues`.
+
+```sql
+SELECT * FROM read_parquet('data/raw/issues.parquet')
+EXCEPT ALL
+SELECT * FROM raw.issues;
+```
+
+J’ai ensuite inversé les deux sélections pour rechercher les lignes supplémentaires et répété le contrôle sur chaque source.
+
+| Contrôle | Résultat |
+|---|---|
+| Tables physiques dans le schéma `raw` | 7 sur 7 |
+| Structures identiques aux fichiers Parquet | 7 sur 7 |
+| Nombre total de lignes | 5 010 dans les fichiers et 5 010 dans DuckDB |
+| Lignes manquantes ou supplémentaires | 0 dans les deux sens |
+
+J’ai relancé le chargement avec les mêmes fichiers pour vérifier son idempotence. Les sept tables contenaient toujours **5 010 lignes au total**, sans aucune différence avec les fichiers Parquet.
+
+## Relancer la collecte GitHub (facultatif)
+
+Une nouvelle collecte remplace les fichiers locaux et peut modifier les résultats. Pour conserver l’échantillon versionné pendant un essai, utiliser l’option `--sample`.
 
 L’authentification est facultative. Pour enchaîner les tests et la collecte, j’ai utilisé un jeton GitHub limité à la lecture des dépôts publics. La commande suivante masque la saisie du jeton dans le terminal.
 
@@ -74,7 +112,3 @@ Les contrôles ont porté sur la lecture des sept fichiers, la validité des 5 0
 Les 2 000 lignes de `issues` comprennent 288 issues et 1 712 pull requests. Parmi les 288 issues, 11 portent le label `bug`. L’échantillon ne permet donc pas de dénombrer tous les bugs du projet. Les pull requests sont conservées dans les données brutes pour permettre un filtrage ultérieur.
 
 Les descriptions et commentaires publics sont conservés sans masquage. Ils peuvent contenir des coordonnées ou des chemins locaux partagés par les contributeurs.
-
-## Prochaine étape
-
-Le chargement dans DuckDB reste à réaliser. Chaque fichier Parquet alimentera une table du schéma `raw`, sans transformation métier.

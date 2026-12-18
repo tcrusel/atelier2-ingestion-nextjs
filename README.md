@@ -1,47 +1,80 @@
-# atelier2-ingestion-nextjs
-Ingestion des données GitHub de Next.js au format Parquet et chargement dans DuckDB — Atelier 2 Architecture décisionnelle.
+# Atelier 2 – Ingestion des données GitHub de Next.js
 
-## Objectif
+Cet atelier prolonge la modélisation dimensionnelle réalisée à l’atelier 1 pour suivre les bugs de [Next.js](https://github.com/vercel/next.js). Le script Python collecte les données publiques du dépôt `vercel/next.js` et produit sept fichiers Parquet dans `data/raw/`.
 
-Cet atelier fait suite à l'atelier 1 de modélisation dimensionnelle consacré au projet open source Next.js.
+## Outil de collecte et sources
 
-L'objectif est de collecter les données GitHub nécessaires au suivi des bugs, de les stocker au format Parquet, puis de les charger sans transformation métier dans une base DuckDB, au sein d'un schéma `raw`.
+J’ai choisi l’[API REST de GitHub](https://docs.github.com/fr/rest) pour récupérer les données au format JSON. Le script utilise Requests pour les appels HTTP et la pagination, puis PyArrow pour écrire les fichiers Parquet.
 
-## Technologies retenues
+Chaque ligne correspond à un objet renvoyé par l’API. Le script extrait quelques champs, dont l’identifiant, et conserve l’objet complet dans la colonne `raw_json`. Aucun filtre métier n’est appliqué.
 
-- **Python** : automatisation de la collecte et du chargement.
-- **GitHub REST API** : récupération des données publiques du projet Next.js.
-- **Requests** : appels HTTP vers l'API GitHub.
-- **PyArrow** : génération des fichiers Parquet.
-- **DuckDB** : stockage et interrogation des données brutes.
-- **Git / GitHub** : versionnement des scripts et des fichiers produits.
+Le tableau présente les chemins relatifs à `https://api.github.com` et les volumes obtenus le 18 décembre 2026.
 
-## Sources de données
+| Source | Chemin REST | Données collectées | Pages max. | Lignes |
+|---|---|---|---:|---:|
+| `issues` | `/repos/vercel/next.js/issues` | Issues et pull requests ouvertes ou fermées | 20 | 2 000 |
+| `issue_comments` | `/repos/vercel/next.js/issues/comments` | Commentaires et auteurs | 10 | 1 000 |
+| `issue_events` | `/repos/vercel/next.js/issues/events` | Événements liés aux issues et aux pull requests | 10 | 1 000 |
+| `labels` | `/repos/vercel/next.js/labels` | Libellés du dépôt | 2 | 89 |
+| `releases` | `/repos/vercel/next.js/releases` | Versions publiées | 5 | 500 |
+| `contributors` | `/repos/vercel/next.js/contributors` | Contributeurs et nombre de contributions | 5 | 420 |
+| `repository` | `/repos/vercel/next.js` | Métadonnées du dépôt | 1 | 1 |
+| **Total** | | | | **5 010** |
 
-Dépôt source : https://github.com/vercel/next.js
+## Reproduire la collecte
 
-API utilisée : https://api.github.com
+La collecte a été réalisée avec Python 3.13.7 sous Windows. Les commandes suivantes s’exécutent dans Git Bash, à la racine du dépôt.
 
-| Source | Endpoint REST | Description |
-|---|---|---|
-| `issues` | `/repos/vercel/next.js/issues` | Issues, statuts, dates et informations associées |
-| `issue_comments` | `/repos/vercel/next.js/issues/comments` | Commentaires et auteurs |
-| `issue_events` | `/repos/vercel/next.js/issues/events` | Historique des événements |
-| `labels` | `/repos/vercel/next.js/labels` | Labels du dépôt |
-| `releases` | `/repos/vercel/next.js/releases` | Versions publiées |
-| `contributors` | `/repos/vercel/next.js/contributors` | Contributeurs du projet |
-| `repository` | `/repos/vercel/next.js` | Métadonnées générales du dépôt |
+### Préparer l’environnement
 
-Les données seront récupérées au format JSON via l'API REST, puis enregistrées au format Parquet.
+```bash
+python -m venv .venv
+source .venv/Scripts/activate
+python -m pip install -r requirements.txt
+```
 
-Elles seront conservées dans leur structure brute, sans filtrage métier ni calcul des indicateurs.
+L’authentification est facultative. Pour enchaîner les tests et la collecte, j’ai utilisé un jeton GitHub limité à la lecture des dépôts publics. La commande suivante masque la saisie du jeton dans le terminal.
 
-La collecte des issues devra inclure les états ouverts et fermés. Les pull requests éventuellement retournées par l'API seront conservées dans les données brutes et exclues lors des transformations ultérieures.
+```bash
+read -rsp "Jeton GitHub : " GITHUB_TOKEN
+echo
+export GITHUB_TOKEN
+```
 
-## Stockage des données
+### Lancer le script
 
-Les fichiers Parquet seront placés dans le répertoire `data/raw/`.
+Pour générer les sept fichiers dans `data/raw/`, exécuter la commande suivante. Chaque fichier existant est remplacé après écriture réussie de la nouvelle version.
 
-Ils seront ensuite chargés dans DuckDB au sein du schéma `raw`, avec une table correspondant à chaque source.
+```bash
+python scripts/collect_github.py
+```
 
-Cette première couche constitue la zone brute de l'entrepôt décisionnel. Les transformations destinées à alimenter les tables de faits et les dimensions seront réalisées ultérieurement.
+Pour afficher la configuration, tester la collecte ou relancer une seule source, le script propose aussi les commandes suivantes.
+
+| Commande | Effet |
+|---|---|
+| `python scripts/collect_github.py --list` | Affiche les sources et les plafonds de pagination sans appeler l’API. |
+| `python scripts/collect_github.py --sample` | Écrit une page par source dans `data/sample/` sans modifier les fichiers de `data/raw/`. |
+| `python scripts/collect_github.py --source issue_comments` | Met à jour uniquement `data/raw/issue_comments.parquet`. |
+
+Après la collecte, retirer le jeton de la session si celui-ci a été utilisé.
+
+```bash
+unset GITHUB_TOKEN
+```
+
+## Contrôles et limites de la collecte
+
+Le script demande jusqu’à 100 éléments par page et limite le nombre de pages par source. Les volumes peuvent donc varier d’une exécution à l’autre. Les issues sont triées par date de dernière modification décroissante et les commentaires par date de création décroissante.
+
+Lors du premier essai, les 1 000 commentaires récupérés dataient de 2016. Aucun ne correspondait aux éléments collectés dans `issues`. Après avoir inversé le tri des commentaires pour récupérer les plus récents, **994 commentaires sur 1 000** ont pu être rattachés à une issue ou à une pull request de l’échantillon.
+
+Les contrôles ont porté sur la lecture des sept fichiers, la validité des 5 010 objets JSON et la concordance de leurs identifiants avec la colonne `id`. Aucun identifiant nul ou dupliqué n’a été relevé au sein d’une même source.
+
+Les 2 000 lignes de `issues` comprennent 288 issues et 1 712 pull requests. Parmi les 288 issues, 11 portent le label `bug`. L’échantillon ne permet donc pas de dénombrer tous les bugs du projet. Les pull requests sont conservées dans les données brutes pour permettre un filtrage ultérieur.
+
+Les descriptions et commentaires publics sont conservés sans masquage. Ils peuvent contenir des coordonnées ou des chemins locaux partagés par les contributeurs.
+
+## Prochaine étape
+
+Le chargement dans DuckDB reste à réaliser. Chaque fichier Parquet alimentera une table du schéma `raw`, sans transformation métier.

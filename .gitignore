@@ -229,3 +229,7 @@ __marimo__/
 
 # Temporary data samples
 data/sample/
+
+# Generated DuckDB database
+data/*.duckdb
+data/*.duckdb.wal
